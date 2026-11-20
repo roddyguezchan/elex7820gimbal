@@ -1,0 +1,21 @@
+dependencies:
+  espressif/esp_sysview:
+    component_hash: b8532df975fc5768e7495d5322f39518a980e448a2a5412f7ffdc8ff804b7e5b
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=6.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.1.2
+  idf:
+    source:
+      type: idf
+    version: 6.1.0
+direct_dependencies:
+- espressif/esp_sysview
+- idf
+manifest_hash: 6385d4c10613da32cd9ca3cfa4c6994cafe45da43b6e4481f1f57d862ba639f5
+target: esp32s3
+version: 3.0.0
