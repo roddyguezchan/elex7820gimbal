@@ -31,11 +31,59 @@ static void IRAM_ATTR mpu_isr_handler(void* arg) {
 
 static void sensor_task(void *pvParameters) {
     imu_measurement_t measurement;
+    uint32_t consecutive_errors = 0;
+    uint32_t missed_isr_count = 0;
+    bool in_isr_dropout = false;
+    bool in_i2c_dropout = false;
+
     while (1) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        if (imu_read_data(&measurement) == ESP_OK && measurement.is_valid) {
+        uint32_t notified = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
+        if (notified == 0) {
+            missed_isr_count++;
+            if (!in_isr_dropout || (missed_isr_count % 20 == 0)) {
+                imu_diag_t diag = {0};
+                esp_err_t diag_err = imu_read_diag(&diag);
+                ESP_LOGW(TAG, "MPU INT timeout (missed=%lu, GPIO%d=%d, diag=%s, WHO=0x%02X PWR=0x%02X CFG=0x%02X EN=0x%02X ST=0x%02X)",
+                         (unsigned long)missed_isr_count,
+                         MPU_INT_GPIO,
+                         gpio_get_level(MPU_INT_GPIO),
+                         esp_err_to_name(diag_err),
+                         diag.who_am_i, diag.pwr_mgmt_1, diag.int_pin_cfg,
+                         diag.int_enable, diag.int_status);
+            }
+            in_isr_dropout = true;
+            if (missed_isr_count % 20 == 1) {
+                imu_recover();
+            }
+        } else {
+            if (in_isr_dropout) {
+                ESP_LOGI(TAG, "MPU INT recovered after %lu missed intervals",
+                         (unsigned long)missed_isr_count);
+                in_isr_dropout = false;
+            }
+            missed_isr_count = 0;
+        }
+
+        esp_err_t err = imu_read_data(&measurement);
+        if (err == ESP_OK && measurement.is_valid) {
+            if (in_i2c_dropout) {
+                ESP_LOGI(TAG, "IMU I2C recovered after %lu errors",
+                         (unsigned long)consecutive_errors);
+                in_i2c_dropout = false;
+            }
+            consecutive_errors = 0;
             xQueueSend(s_ctrl_queue, &measurement, 0);
             xQueueSend(s_imu_queue, &measurement, 0);
+        } else {
+            consecutive_errors++;
+            if (!in_i2c_dropout || (consecutive_errors % 20 == 0)) {
+                ESP_LOGE(TAG, "imu_read_data failed (#%lu): %s",
+                         (unsigned long)consecutive_errors, esp_err_to_name(err));
+            }
+            in_i2c_dropout = true;
+            if (consecutive_errors == 3 || (consecutive_errors % 20 == 0)) {
+                imu_recover();
+            }
         }
     }
 }
@@ -136,18 +184,25 @@ void app_main(void) {
     ESP_ERROR_CHECK(servo_driver_init(SERVO_PWM_FREQ_HZ, servos));
     ESP_ERROR_CHECK(controller_init(NULL));
 
-    // Configure GPIO Interrupt for MPU6050 Data Ready on Pin 41
-    gpio_install_isr_service(0);
-    gpio_set_direction(MPU_INT_GPIO, GPIO_MODE_INPUT);
-    gpio_set_intr_type(MPU_INT_GPIO, GPIO_INTR_NEGEDGE);
+    // Configure GPIO Interrupt for MPU6050 Data Ready (active-LOW pulse on MPU_INT_GPIO)
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+    gpio_reset_pin(MPU_INT_GPIO);
+    gpio_config_t int_gpio_cfg = {
+        .pin_bit_mask = (1ULL << MPU_INT_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_NEGEDGE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&int_gpio_cfg));
 
     // Create Tasks
     xTaskCreate(sensor_task, "sensor_task", 4096, NULL, 5, &s_sensor_task_handle);
     xTaskCreate(control_task, "control_task", 4096, NULL, 4, NULL);
     xTaskCreate(telemetry_task, "telemetry_task", 4096, NULL, 3, NULL);
 
-    // Register ISR handler callback
-    gpio_isr_handler_add(MPU_INT_GPIO, mpu_isr_handler, (void*)s_sensor_task_handle);
+    // Register ISR handler callback after task handle is created
+    ESP_ERROR_CHECK(gpio_isr_handler_add(MPU_INT_GPIO, mpu_isr_handler, (void*)s_sensor_task_handle));
 
     ESP_LOGI(TAG, "Initialization Complete");
 }
