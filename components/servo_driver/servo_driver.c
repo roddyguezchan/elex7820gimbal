@@ -55,6 +55,9 @@ esp_err_t servo_driver_init(int pwm_freq_hz, const servo_config_t configs[SERVO_
         ledc_channel_t ch = (ledc_channel_t)(LEDC_CHANNEL_0 + i);
 
         s_servos[i].cfg = *c;
+        if (fabsf(s_servos[i].cfg.gain) < 1e-6f && s_servos[i].cfg.gain == 0.0f) {
+            s_servos[i].cfg.gain = 1.0f;
+        }
         s_servos[i].channel = ch;
         s_servos[i].pwm_freq_hz = pwm_freq_hz;
 
@@ -102,12 +105,13 @@ esp_err_t servo_driver_set_angle(servo_id_t id, float angle_deg) {
     }
 
     const servo_config_t *c = &s_servos[id].cfg;
-    float signed_angle = c->invert ? -angle_deg : angle_deg;
-    float clamped_deg = clampf(signed_angle, -c->angle_limit_deg, c->angle_limit_deg);
-
     if (fabsf(c->max_angle_deg) < 1e-6f) {
         return ESP_ERR_INVALID_STATE;
     }
+
+    float signed_angle = c->invert ? -angle_deg : angle_deg;
+    float adjusted_deg = (signed_angle * c->gain) + c->offset_deg;
+    float clamped_deg  = clampf(adjusted_deg, -c->angle_limit_deg, c->angle_limit_deg);
 
     float half_span_us = ((float)c->max_pulse_us - (float)c->min_pulse_us) * 0.5f;
     float pulse_us = (float)c->neutral_pulse_us + (clamped_deg / c->max_angle_deg) * half_span_us;

@@ -13,9 +13,9 @@
 #define MPU6050_REG_INT_ENABLE   0x38
 #define MPU6050_REG_ACCEL_XOUT_H 0x3B
 #define MPU6050_REG_PWR_MGMT_1   0x6B
-#define MPU6050_INT_GPIO         GPIO_NUM_42
-#define MPU6050_SDA_GPIO         GPIO_NUM_2
-#define MPU6050_SCL_GPIO         GPIO_NUM_1
+#define MPU6050_INT_GPIO         GPIO_NUM_1
+#define MPU6050_SDA_GPIO         GPIO_NUM_42
+#define MPU6050_SCL_GPIO         GPIO_NUM_2
 
 static const char *TAG = "MPU6050";
 static i2c_master_dev_handle_t s_dev_handle = NULL;

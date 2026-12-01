@@ -6,8 +6,8 @@
 static const char *TAG = "CTRL";
 
 static controller_config_t s_cfg = {
-    .roll  = { .kp = 1.0f, .kd = 0.05f, .filter_alpha = 0.96f },
-    .pitch = { .kp = 1.0f, .kd = 0.05f, .filter_alpha = 0.96f },
+    .roll  = { .kp = 1.0f, .kd = 0.02f, .filter_alpha = 0.96f },
+    .pitch = { .kp = 1.0f, .kd = 0.02f, .filter_alpha = 0.96f },
 };
 
 static bool s_initialized = false;

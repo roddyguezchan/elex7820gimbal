@@ -10,9 +10,9 @@
 #include "telemetry.h"
 #include "esp_trace.h"
 
-#define MPU_INT_GPIO      GPIO_NUM_42
-#define SERVO_ROLL_GPIO   GPIO_NUM_4
-#define SERVO_PITCH_GPIO  GPIO_NUM_5
+#define MPU_INT_GPIO      GPIO_NUM_1
+#define SERVO_ROLL_GPIO   GPIO_NUM_40
+#define SERVO_PITCH_GPIO  GPIO_NUM_41
 #define SERVO_PWM_FREQ_HZ 50
 
 static const char *TAG = "MAIN";
@@ -107,31 +107,36 @@ void app_main(void) {
     // Initialize IMU
     ESP_ERROR_CHECK(imu_init());
 
-    // Initialize Emax ES9051 servos for Roll (GPIO 4) and Pitch (GPIO 5)
+    // Initialize Emax ES9051 servos for Roll (GPIO 47) and Pitch (GPIO 48)
     servo_config_t servos[SERVO_COUNT] = {
         [SERVO_AXIS_ROLL] = {
             .gpio_num         = SERVO_ROLL_GPIO,
-            .min_pulse_us     = 1100,
-            .max_pulse_us     = 1900,
+            .min_pulse_us     = 600,
+            .max_pulse_us     = 2400,
             .neutral_pulse_us = 1500,
-            .max_angle_deg    = 60.0f,
-            .angle_limit_deg  = 40.0f,
+            .max_angle_deg    = 90.0f,
+            .angle_limit_deg  = 60.0f,
+            .gain             = 1.2f,
+            .offset_deg       = -11.0f,
             .invert           = false,
         },
         [SERVO_AXIS_PITCH] = {
             .gpio_num         = SERVO_PITCH_GPIO,
-            .min_pulse_us     = 1100,
-            .max_pulse_us     = 1900,
+            .min_pulse_us     = 600,
+            .max_pulse_us     = 2400,
             .neutral_pulse_us = 1500,
-            .max_angle_deg    = 60.0f,
-            .angle_limit_deg  = 40.0f,
-            .invert           = false,
+            .max_angle_deg    = 90.0f,
+            .angle_limit_deg  = 60.0f,
+            .gain             = 1.2f,
+            .offset_deg       = 14.0f,
+            .invert           = true,
         },
     };
+    
     ESP_ERROR_CHECK(servo_driver_init(SERVO_PWM_FREQ_HZ, servos));
     ESP_ERROR_CHECK(controller_init(NULL));
 
-    // Configure GPIO Interrupt for MPU6050 Data Ready on Pin 42
+    // Configure GPIO Interrupt for MPU6050 Data Ready on Pin 41
     gpio_install_isr_service(0);
     gpio_set_direction(MPU_INT_GPIO, GPIO_MODE_INPUT);
     gpio_set_intr_type(MPU_INT_GPIO, GPIO_INTR_NEGEDGE);

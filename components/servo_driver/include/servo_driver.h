@@ -14,8 +14,10 @@ typedef struct {
     int min_pulse_us;
     int max_pulse_us;
     int neutral_pulse_us;
-    float max_angle_deg;
-    float angle_limit_deg;
+    float max_angle_deg;    // Half-span angle corresponding to (max_pulse_us - min_pulse_us)/2
+    float angle_limit_deg;  // Safety clamp on commanded output angle (in servo degrees)
+    float gain;             // Command multiplier (default 1.0f)
+    float offset_deg;       // Mechanical zero trim in degrees applied after gain/invert
     bool invert;
 } servo_config_t;
 
