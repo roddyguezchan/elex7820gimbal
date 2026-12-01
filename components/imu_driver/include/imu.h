@@ -13,6 +13,7 @@ typedef struct {
 } imu_diag_t;
 
 esp_err_t imu_init(void);
+esp_err_t imu_calibrate_gyro(int num_samples);
 esp_err_t imu_read_data(imu_measurement_t *measurement);
 esp_err_t imu_recover(void);
 esp_err_t imu_read_diag(imu_diag_t *diag);

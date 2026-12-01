@@ -32,14 +32,17 @@
 static const char *TAG = "MPU6050";
 static i2c_master_bus_handle_t s_bus_handle = NULL;
 static i2c_master_dev_handle_t s_dev_handle = NULL;
+static float s_gyro_bias_x = 0.0f;
+static float s_gyro_bias_y = 0.0f;
+static float s_gyro_bias_z = 0.0f;
 
 static esp_err_t mpu6050_write_reg(uint8_t reg, uint8_t val) {
     uint8_t data[2] = {reg, val};
-    return i2c_master_transmit(s_dev_handle, data, sizeof(data), pdMS_TO_TICKS(I2C_TIMEOUT_MS));
+    return i2c_master_transmit(s_dev_handle, data, sizeof(data), I2C_TIMEOUT_MS);
 }
 
 static esp_err_t mpu6050_read_reg(uint8_t reg, uint8_t *val) {
-    return i2c_master_transmit_receive(s_dev_handle, &reg, 1, val, 1, pdMS_TO_TICKS(I2C_TIMEOUT_MS));
+    return i2c_master_transmit_receive(s_dev_handle, &reg, 1, val, 1, I2C_TIMEOUT_MS);
 }
 
 static esp_err_t mpu6050_configure_registers(void) {
@@ -64,8 +67,8 @@ static esp_err_t mpu6050_configure_registers(void) {
     if (err != ESP_OK) {
         return err;
     }
-    // Set DLPF (~44 Hz)
-    err = mpu6050_write_reg(MPU6050_REG_CONFIG, 0x03);
+    // Set DLPF (~21 Hz accel / ~20 Hz gyro) to reject servo buzz and frame vibration
+    err = mpu6050_write_reg(MPU6050_REG_CONFIG, 0x04);
     if (err != ESP_OK) {
         return err;
     }
@@ -123,7 +126,7 @@ static void mpu6050_bus_deinit(void) {
     }
 }
 
-static void mpu6050_bitbang_clear_bus(void) {
+static void mpu6050_bitbang_clear_bus(int *sda_after, int *scl_after) {
     gpio_config_t od_cfg = {
         .pin_bit_mask = (1ULL << MPU6050_SDA_GPIO) | (1ULL << MPU6050_SCL_GPIO),
         .mode = GPIO_MODE_INPUT_OUTPUT_OD,
@@ -154,6 +157,10 @@ static void mpu6050_bitbang_clear_bus(void) {
     gpio_set_level(MPU6050_SDA_GPIO, 1);
     esp_rom_delay_us(10);
 
+    // Sample levels while GPIO input buffers are still enabled
+    if (sda_after) *sda_after = gpio_get_level(MPU6050_SDA_GPIO);
+    if (scl_after) *scl_after = gpio_get_level(MPU6050_SCL_GPIO);
+
     // Release GPIO reservation before i2c_new_master_bus() reclaims the pins
     gpio_reset_pin(MPU6050_SDA_GPIO);
     gpio_reset_pin(MPU6050_SCL_GPIO);
@@ -166,8 +173,61 @@ esp_err_t imu_init(void) {
 
     ESP_ERROR_CHECK(mpu6050_configure_registers());
 
-    ESP_LOGI(TAG, "MPU6050 initialized (100 Hz, %d Hz I2C, SDA: GPIO %d, SCL: GPIO %d, INT: GPIO %d)",
+    ESP_LOGI(TAG, "MPU6050 initialized (100 Hz, DLPF ~20 Hz, %d Hz I2C, SDA: GPIO %d, SCL: GPIO %d, INT: GPIO %d)",
              I2C_MASTER_FREQ_HZ, MPU6050_SDA_GPIO, MPU6050_SCL_GPIO, MPU6050_INT_GPIO);
+    return ESP_OK;
+}
+
+esp_err_t imu_calibrate_gyro(int num_samples) {
+    if (num_samples <= 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_dev_handle) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    ESP_LOGI(TAG, "Calibrating gyro bias (%d samples) - keep base stationary...", num_samples);
+
+    float prev_bx = s_gyro_bias_x;
+    float prev_by = s_gyro_bias_y;
+    float prev_bz = s_gyro_bias_z;
+    s_gyro_bias_x = 0.0f;
+    s_gyro_bias_y = 0.0f;
+    s_gyro_bias_z = 0.0f;
+
+    double sum_x = 0.0;
+    double sum_y = 0.0;
+    double sum_z = 0.0;
+    int valid_count = 0;
+
+    for (int i = 0; i < num_samples; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        imu_measurement_t m = {0};
+        if (imu_read_data(&m) == ESP_OK && m.is_valid) {
+            // Reject samples if the base is actively moving during startup
+            if (fabsf(m.gyro_x) < 25.0f && fabsf(m.gyro_y) < 25.0f && fabsf(m.gyro_z) < 25.0f) {
+                sum_x += m.gyro_x;
+                sum_y += m.gyro_y;
+                sum_z += m.gyro_z;
+                valid_count++;
+            }
+        }
+    }
+
+    if (valid_count < (num_samples / 2)) {
+        s_gyro_bias_x = prev_bx;
+        s_gyro_bias_y = prev_by;
+        s_gyro_bias_z = prev_bz;
+        ESP_LOGW(TAG, "Gyro calibration skipped (%d/%d stationary samples); keeping bias X=%.2f Y=%.2f Z=%.2f deg/s",
+                 valid_count, num_samples, s_gyro_bias_x, s_gyro_bias_y, s_gyro_bias_z);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    s_gyro_bias_x = (float)(sum_x / valid_count);
+    s_gyro_bias_y = (float)(sum_y / valid_count);
+    s_gyro_bias_z = (float)(sum_z / valid_count);
+    ESP_LOGI(TAG, "Gyro bias calibrated (%d/%d samples): X=%.2f Y=%.2f Z=%.2f deg/s",
+             valid_count, num_samples, s_gyro_bias_x, s_gyro_bias_y, s_gyro_bias_z);
     return ESP_OK;
 }
 
@@ -197,9 +257,7 @@ esp_err_t imu_recover(void) {
 
     mpu6050_bus_deinit();
     if (sda == 0 || scl == 0) {
-        mpu6050_bitbang_clear_bus();
-        sda = gpio_get_level(MPU6050_SDA_GPIO);
-        scl = gpio_get_level(MPU6050_SCL_GPIO);
+        mpu6050_bitbang_clear_bus(&sda, &scl);
     }
 
     esp_err_t err = mpu6050_bus_init();
@@ -248,7 +306,7 @@ esp_err_t imu_read_data(imu_measurement_t *measurement) {
     uint8_t buffer[14];
     uint8_t reg = MPU6050_REG_ACCEL_XOUT_H;
 
-    esp_err_t err = i2c_master_transmit_receive(s_dev_handle, &reg, 1, buffer, sizeof(buffer), pdMS_TO_TICKS(I2C_TIMEOUT_MS));
+    esp_err_t err = i2c_master_transmit_receive(s_dev_handle, &reg, 1, buffer, sizeof(buffer), I2C_TIMEOUT_MS);
     if (err != ESP_OK) {
         measurement->is_valid = false;
         return err;
@@ -268,10 +326,12 @@ esp_err_t imu_read_data(imu_measurement_t *measurement) {
     measurement->pitch = atan2f(-ax_g, sqrtf(ay_g * ay_g + az_g * az_g)) * (180.0f / (float)M_PI);
     measurement->roll  = atan2f(ay_g, az_g) * (180.0f / (float)M_PI);
     measurement->yaw   = 0.0f;
+    measurement->accel_norm_g = sqrtf(ax_g * ax_g + ay_g * ay_g + az_g * az_g);
 
-    measurement->gyro_x = (float)gx / 131.0f;
-    measurement->gyro_y = (float)gy / 131.0f;
-    measurement->gyro_z = (float)gz / 131.0f;
+    measurement->gyro_x = ((float)gx / 131.0f) - s_gyro_bias_x;
+    measurement->gyro_y = ((float)gy / 131.0f) - s_gyro_bias_y;
+    measurement->gyro_z = ((float)gz / 131.0f) - s_gyro_bias_z;
+    measurement->timestamp_us = 0;
     measurement->is_valid = true;
 
     return ESP_OK;
