@@ -4,6 +4,7 @@
 #include "freertos/queue.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "imu.h"
 #include "servo_driver.h"
 #include "controller.h"
@@ -13,15 +14,24 @@
 #define MPU_INT_GPIO      GPIO_NUM_1
 #define SERVO_ROLL_GPIO   GPIO_NUM_40
 #define SERVO_PITCH_GPIO  GPIO_NUM_41
-#define SERVO_PWM_FREQ_HZ 50
+// 100 Hz matches the 100 Hz MPU6050 rate 1:1 (Emax ES9051 is a digital servo; 200 Hz can also be tested if it stays cool)
+#define SERVO_PWM_FREQ_HZ 100
+#define GYRO_CAL_SAMPLES  150
 
 static const char *TAG = "MAIN";
 
 static QueueHandle_t s_imu_queue = NULL;
 static QueueHandle_t s_ctrl_queue = NULL;
 static TaskHandle_t s_sensor_task_handle = NULL;
+static portMUX_TYPE s_isr_mux = portMUX_INITIALIZER_UNLOCKED;
+static int64_t s_isr_timestamp_us = 0;
 
 static void IRAM_ATTR mpu_isr_handler(void* arg) {
+    int64_t now_us = esp_timer_get_time();
+    portENTER_CRITICAL_ISR(&s_isr_mux);
+    s_isr_timestamp_us = now_us;
+    portEXIT_CRITICAL_ISR(&s_isr_mux);
+
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     vTaskNotifyGiveFromISR((TaskHandle_t)arg, &xHigherPriorityTaskWoken);
     if (xHigherPriorityTaskWoken == pdTRUE) {
@@ -64,16 +74,26 @@ static void sensor_task(void *pvParameters) {
             missed_isr_count = 0;
         }
 
+        int64_t sample_ts_us = 0;
+        if (notified > 0) {
+            portENTER_CRITICAL(&s_isr_mux);
+            sample_ts_us = s_isr_timestamp_us;
+            portEXIT_CRITICAL(&s_isr_mux);
+        } else {
+            sample_ts_us = esp_timer_get_time();
+        }
+
         esp_err_t err = imu_read_data(&measurement);
         if (err == ESP_OK && measurement.is_valid) {
+            measurement.timestamp_us = sample_ts_us;
             if (in_i2c_dropout) {
                 ESP_LOGI(TAG, "IMU I2C recovered after %lu errors",
                          (unsigned long)consecutive_errors);
                 in_i2c_dropout = false;
             }
             consecutive_errors = 0;
-            xQueueSend(s_ctrl_queue, &measurement, 0);
-            xQueueSend(s_imu_queue, &measurement, 0);
+            xQueueOverwrite(s_ctrl_queue, &measurement);
+            xQueueOverwrite(s_imu_queue, &measurement);
         } else {
             consecutive_errors++;
             if (!in_i2c_dropout || (consecutive_errors % 20 == 0)) {
@@ -149,13 +169,11 @@ esp_trace_open_params_t esp_trace_get_user_params(void)
 void app_main(void) {
     ESP_LOGI(TAG, "Initializing Self-Leveling Platform Framework...");
 
-    s_imu_queue = xQueueCreate(10, sizeof(imu_measurement_t));
-    s_ctrl_queue = xQueueCreate(4, sizeof(imu_measurement_t));
+    // Length-1 overwrite mailboxes ensure control and telemetry always read the freshest sample
+    s_imu_queue = xQueueCreate(1, sizeof(imu_measurement_t));
+    s_ctrl_queue = xQueueCreate(1, sizeof(imu_measurement_t));
 
-    // Initialize IMU
-    ESP_ERROR_CHECK(imu_init());
-
-    // Initialize Emax ES9051 servos for Roll (GPIO 47) and Pitch (GPIO 48)
+    // Initialize Emax ES9051 servos first so they hold steady at neutral during gyro calibration
     servo_config_t servos[SERVO_COUNT] = {
         [SERVO_AXIS_ROLL] = {
             .gpio_num         = SERVO_ROLL_GPIO,
@@ -182,6 +200,11 @@ void app_main(void) {
     };
     
     ESP_ERROR_CHECK(servo_driver_init(SERVO_PWM_FREQ_HZ, servos));
+
+    // Initialize IMU and calibrate stationary gyro bias (~1.5 s)
+    ESP_ERROR_CHECK(imu_init());
+    (void)imu_calibrate_gyro(GYRO_CAL_SAMPLES);
+
     ESP_ERROR_CHECK(controller_init(NULL));
 
     // Configure GPIO Interrupt for MPU6050 Data Ready (active-LOW pulse on MPU_INT_GPIO)
