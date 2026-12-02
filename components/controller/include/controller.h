@@ -19,5 +19,8 @@ typedef struct {
 } controller_config_t;
 
 esp_err_t controller_init(const controller_config_t *config);
+esp_err_t controller_set_config(const controller_config_t *config);
+void controller_get_config(controller_config_t *out_config);
+void controller_get_default_config(controller_config_t *out_config);
 void controller_update(const imu_measurement_t *imu, float target_roll_deg, float target_pitch_deg);
 void controller_reset(void);

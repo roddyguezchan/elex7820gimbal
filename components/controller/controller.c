@@ -1,5 +1,6 @@
 #include "controller.h"
 #include "servo_driver.h"
+#include "freertos/FreeRTOS.h"
 #include "esp_timer.h"
 #include "esp_log.h"
 #include <math.h>
@@ -13,14 +14,14 @@ typedef struct {
     float oe_dx_prev;
 } axis_state_t;
 
-static controller_config_t s_cfg = {
+static const controller_config_t s_default_cfg = {
     .roll = {
         .kp              = 1.0f,
-        .kd              = 0.0f,
+        .kd              = 0.015f,
         .filter_tau_s    = 0.80f,
         .lead_lpf_hz     = 12.0f,
         .one_euro_min_hz = 2.0f,
-        .one_euro_beta   = 0.40f,
+        .one_euro_beta   = 0.08f,
         .one_euro_d_hz   = 2.0f,
     },
     .pitch = {
@@ -29,10 +30,13 @@ static controller_config_t s_cfg = {
         .filter_tau_s    = 0.80f,
         .lead_lpf_hz     = 12.0f,
         .one_euro_min_hz = 2.0f,
-        .one_euro_beta   = 0.40f,
+        .one_euro_beta   = 0.08f,
         .one_euro_d_hz   = 2.0f,
     },
 };
+
+static portMUX_TYPE s_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
+static controller_config_t s_cfg = {0};
 
 static bool s_initialized = false;
 static bool s_state_seeded = false;
@@ -102,26 +106,55 @@ static float update_axis(axis_state_t *st,
     return st->oe_x_prev;
 }
 
-esp_err_t controller_init(const controller_config_t *config) {
-    if (config) {
-        s_cfg = *config;
+void controller_get_default_config(controller_config_t *out_config) {
+    if (out_config) {
+        *out_config = s_default_cfg;
     }
+}
+
+void controller_get_config(controller_config_t *out_config) {
+    if (!out_config) {
+        return;
+    }
+    portENTER_CRITICAL(&s_cfg_mux);
+    *out_config = s_initialized ? s_cfg : s_default_cfg;
+    portEXIT_CRITICAL(&s_cfg_mux);
+}
+
+esp_err_t controller_set_config(const controller_config_t *config) {
+    if (!config) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    portENTER_CRITICAL(&s_cfg_mux);
+    s_cfg = *config;
+    portEXIT_CRITICAL(&s_cfg_mux);
+    return ESP_OK;
+}
+
+esp_err_t controller_init(const controller_config_t *config) {
+    controller_config_t init_cfg = config ? *config : s_default_cfg;
+    portENTER_CRITICAL(&s_cfg_mux);
+    s_cfg = init_cfg;
     s_state_seeded = false;
     s_last_us = 0;
     s_roll = (axis_state_t){0};
     s_pitch = (axis_state_t){0};
     s_initialized = true;
+    portEXIT_CRITICAL(&s_cfg_mux);
+
     ESP_LOGI(TAG, "Controller initialized (Roll Kp=%.2f Kd=%.3f tau=%.2fs 1E=%.1fHz/%.2f | Pitch Kp=%.2f Kd=%.3f tau=%.2fs 1E=%.1fHz/%.2f)",
-             s_cfg.roll.kp, s_cfg.roll.kd, s_cfg.roll.filter_tau_s, s_cfg.roll.one_euro_min_hz, s_cfg.roll.one_euro_beta,
-             s_cfg.pitch.kp, s_cfg.pitch.kd, s_cfg.pitch.filter_tau_s, s_cfg.pitch.one_euro_min_hz, s_cfg.pitch.one_euro_beta);
+             init_cfg.roll.kp, init_cfg.roll.kd, init_cfg.roll.filter_tau_s, init_cfg.roll.one_euro_min_hz, init_cfg.roll.one_euro_beta,
+             init_cfg.pitch.kp, init_cfg.pitch.kd, init_cfg.pitch.filter_tau_s, init_cfg.pitch.one_euro_min_hz, init_cfg.pitch.one_euro_beta);
     return ESP_OK;
 }
 
 void controller_reset(void) {
+    portENTER_CRITICAL(&s_cfg_mux);
     s_state_seeded = false;
     s_last_us = 0;
     s_roll = (axis_state_t){0};
     s_pitch = (axis_state_t){0};
+    portEXIT_CRITICAL(&s_cfg_mux);
 }
 
 void controller_update(const imu_measurement_t *imu, float target_roll_deg, float target_pitch_deg) {
@@ -129,22 +162,31 @@ void controller_update(const imu_measurement_t *imu, float target_roll_deg, floa
         return;
     }
 
+    controller_config_t cfg;
+    portENTER_CRITICAL(&s_cfg_mux);
+    cfg = s_cfg;
+    bool seeded = s_state_seeded;
+    portEXIT_CRITICAL(&s_cfg_mux);
+
     int64_t now_us = (imu->timestamp_us > 0) ? imu->timestamp_us : esp_timer_get_time();
-    if (!s_state_seeded) {
+    if (!seeded) {
         s_last_us = now_us;
         s_roll.angle_est  = imu->roll;
         s_roll.gyro_filt  = 0.0f;
         s_pitch.angle_est = imu->pitch;
         s_pitch.gyro_filt = 0.0f;
 
-        float init_roll_cmd  = s_cfg.roll.kp  * (target_roll_deg  - s_roll.angle_est);
-        float init_pitch_cmd = s_cfg.pitch.kp * (target_pitch_deg - s_pitch.angle_est);
+        float init_roll_cmd  = cfg.roll.kp  * (target_roll_deg  - s_roll.angle_est);
+        float init_pitch_cmd = cfg.pitch.kp * (target_pitch_deg - s_pitch.angle_est);
         s_roll.oe_x_prev   = init_roll_cmd;
         s_roll.oe_dx_prev  = 0.0f;
         s_pitch.oe_x_prev  = init_pitch_cmd;
         s_pitch.oe_dx_prev = 0.0f;
 
+        portENTER_CRITICAL(&s_cfg_mux);
         s_state_seeded = true;
+        portEXIT_CRITICAL(&s_cfg_mux);
+
         servo_driver_set_angle(SERVO_AXIS_ROLL, init_roll_cmd);
         servo_driver_set_angle(SERVO_AXIS_PITCH, init_pitch_cmd);
         return;
@@ -158,8 +200,8 @@ void controller_update(const imu_measurement_t *imu, float target_roll_deg, floa
 
     float accel_weight = accel_trust_weight(imu->accel_norm_g);
 
-    float roll_cmd  = update_axis(&s_roll,  &s_cfg.roll,  imu->roll,  imu->gyro_x, accel_weight, target_roll_deg,  dt);
-    float pitch_cmd = update_axis(&s_pitch, &s_cfg.pitch, imu->pitch, imu->gyro_y, accel_weight, target_pitch_deg, dt);
+    float roll_cmd  = update_axis(&s_roll,  &cfg.roll,  imu->roll,  imu->gyro_x, accel_weight, target_roll_deg,  dt);
+    float pitch_cmd = update_axis(&s_pitch, &cfg.pitch, imu->pitch, imu->gyro_y, accel_weight, target_pitch_deg, dt);
 
     servo_driver_set_angle(SERVO_AXIS_ROLL, roll_cmd);
     servo_driver_set_angle(SERVO_AXIS_PITCH, pitch_cmd);

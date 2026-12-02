@@ -9,6 +9,7 @@
 #include "servo_driver.h"
 #include "controller.h"
 #include "telemetry.h"
+#include "tuner_cli.h"
 #include "esp_trace.h"
 
 #define MPU_INT_GPIO      GPIO_NUM_1
@@ -25,6 +26,20 @@ static QueueHandle_t s_ctrl_queue = NULL;
 static TaskHandle_t s_sensor_task_handle = NULL;
 static portMUX_TYPE s_isr_mux = portMUX_INITIALIZER_UNLOCKED;
 static int64_t s_isr_timestamp_us = 0;
+static volatile bool s_telemetry_enabled = true;
+static volatile bool s_recal_requested = false;
+
+static void request_gyro_cal(void) {
+    s_recal_requested = true;
+}
+
+static void set_telemetry_enabled(bool enabled) {
+    s_telemetry_enabled = enabled;
+}
+
+static bool get_telemetry_enabled(void) {
+    return s_telemetry_enabled;
+}
 
 static void IRAM_ATTR mpu_isr_handler(void* arg) {
     int64_t now_us = esp_timer_get_time();
@@ -39,6 +54,11 @@ static void IRAM_ATTR mpu_isr_handler(void* arg) {
     }
 }
 
+/**
+ * @brief 
+ * 
+ * @param pvParameters 
+ */
 static void sensor_task(void *pvParameters) {
     imu_measurement_t measurement;
     uint32_t consecutive_errors = 0;
@@ -47,6 +67,14 @@ static void sensor_task(void *pvParameters) {
     bool in_i2c_dropout = false;
 
     while (1) {
+        if (s_recal_requested) {
+            s_recal_requested = false;
+            (void)imu_calibrate_gyro(GYRO_CAL_SAMPLES);
+            controller_reset();
+            (void)ulTaskNotifyTake(pdTRUE, 0);
+            continue;
+        }
+
         uint32_t notified = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
         if (notified == 0) {
             missed_isr_count++;
@@ -124,7 +152,9 @@ static void telemetry_task(void *pvParameters) {
     imu_measurement_t data;
     while (1) {
         if (xQueueReceive(s_imu_queue, &data, portMAX_DELAY) == pdTRUE) {
-            telemetry_log_measurement(&data);
+            if (s_telemetry_enabled) {
+                telemetry_log_measurement(&data);
+            }
             vTaskDelay(pdMS_TO_TICKS(50));
         }
     }
@@ -173,8 +203,8 @@ void app_main(void) {
     s_imu_queue = xQueueCreate(1, sizeof(imu_measurement_t));
     s_ctrl_queue = xQueueCreate(1, sizeof(imu_measurement_t));
 
-    // Initialize Emax ES9051 servos first so they hold steady at neutral during gyro calibration
-    servo_config_t servos[SERVO_COUNT] = {
+    // Compile-time default servo and controller settings (overlaid by NVS if a saved tune exists)
+    const servo_config_t default_servos[SERVO_COUNT] = {
         [SERVO_AXIS_ROLL] = {
             .gpio_num         = SERVO_ROLL_GPIO,
             .min_pulse_us     = 600,
@@ -194,18 +224,26 @@ void app_main(void) {
             .max_angle_deg    = 90.0f,
             .angle_limit_deg  = 60.0f,
             .gain             = 1.2f,
-            .offset_deg       = -6.2f,
+            .offset_deg       = -10.0f,
             .invert           = false,
         },
     };
-    
-    ESP_ERROR_CHECK(servo_driver_init(SERVO_PWM_FREQ_HZ, servos));
+    servo_config_t servos[SERVO_COUNT] = { default_servos[0], default_servos[1] };
+    int pwm_freq_hz = SERVO_PWM_FREQ_HZ;
+    controller_config_t ctrl_cfg = {0};
+    controller_get_default_config(&ctrl_cfg);
+
+    (void)tuner_nvs_init();
+    (void)tuner_nvs_load(&ctrl_cfg, servos, &pwm_freq_hz);
+
+    // Initialize Emax ES9051 servos first so they hold steady at neutral during gyro calibration
+    ESP_ERROR_CHECK(servo_driver_init(pwm_freq_hz, servos));
 
     // Initialize IMU and calibrate stationary gyro bias (~1.5 s)
     ESP_ERROR_CHECK(imu_init());
     (void)imu_calibrate_gyro(GYRO_CAL_SAMPLES);
 
-    ESP_ERROR_CHECK(controller_init(NULL));
+    ESP_ERROR_CHECK(controller_init(&ctrl_cfg));
 
     // Configure GPIO Interrupt for MPU6050 Data Ready (active-LOW pulse on MPU_INT_GPIO)
     ESP_ERROR_CHECK(gpio_install_isr_service(0));
@@ -226,6 +264,16 @@ void app_main(void) {
 
     // Register ISR handler callback after task handle is created
     ESP_ERROR_CHECK(gpio_isr_handler_add(MPU_INT_GPIO, mpu_isr_handler, (void*)s_sensor_task_handle));
+
+    // Start live USB Serial/JTAG tuning CLI (lowest priority so control loop is never preempted)
+    tuner_cli_config_t cli_cfg = {
+        .request_gyro_cal      = request_gyro_cal,
+        .set_telemetry_enabled = set_telemetry_enabled,
+        .get_telemetry_enabled = get_telemetry_enabled,
+        .default_servos        = { default_servos[0], default_servos[1] },
+        .default_pwm_freq_hz   = SERVO_PWM_FREQ_HZ,
+    };
+    ESP_ERROR_CHECK(tuner_cli_start(&cli_cfg));
 
     ESP_LOGI(TAG, "Initialization Complete");
 }
