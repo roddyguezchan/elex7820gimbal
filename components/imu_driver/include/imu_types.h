@@ -3,11 +3,11 @@
 #include <stdbool.h>
 
 typedef struct {
-    float roll;
-    float pitch;
+    float roll;         //g
+    float pitch;        //g
     float yaw;          // For future use
-    float gyro_x;
-    float gyro_y;
-    float gyro_z;
+    float gyro_x;       //deg/s
+    float gyro_y;       //deg/s
+    float gyro_z;       //deg/s
     bool is_valid;
 } imu_measurement_t;
