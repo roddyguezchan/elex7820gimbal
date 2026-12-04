@@ -21,6 +21,7 @@ static QueueHandle_t s_imu_queue = NULL;
 static QueueHandle_t s_ctrl_queue = NULL;
 static TaskHandle_t s_sensor_task_handle = NULL;
 
+
 static void IRAM_ATTR mpu_isr_handler(void* arg) {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     vTaskNotifyGiveFromISR((TaskHandle_t)arg, &xHigherPriorityTaskWoken);
@@ -32,62 +33,37 @@ static void IRAM_ATTR mpu_isr_handler(void* arg) {
 static void sensor_task(void *pvParameters) {
     imu_measurement_t measurement;
     uint32_t consecutive_errors = 0;
-    uint32_t missed_isr_count = 0;
-    bool in_isr_dropout = false;
-    bool in_i2c_dropout = false;
 
     while (1) {
-        uint32_t notified = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
-        if (notified == 0) {
-            missed_isr_count++;
-            if (!in_isr_dropout || (missed_isr_count % 20 == 0)) {
-                imu_diag_t diag = {0};
-                esp_err_t diag_err = imu_read_diag(&diag);
-                ESP_LOGW(TAG, "MPU INT timeout (missed=%lu, GPIO%d=%d, diag=%s, WHO=0x%02X PWR=0x%02X CFG=0x%02X EN=0x%02X ST=0x%02X)",
-                         (unsigned long)missed_isr_count,
-                         MPU_INT_GPIO,
-                         gpio_get_level(MPU_INT_GPIO),
-                         esp_err_to_name(diag_err),
-                         diag.who_am_i, diag.pwr_mgmt_1, diag.int_pin_cfg,
-                         diag.int_enable, diag.int_status);
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50)) == 0) {
+            ESP_LOGW(TAG, "MPU INT timeout; attempting recovery");
+            if (imu_recover() == ESP_OK) {
+                controller_reset();
             }
-            in_isr_dropout = true;
-            if (missed_isr_count % 20 == 1) {
-                imu_recover();
-            }
-        } else {
-            if (in_isr_dropout) {
-                ESP_LOGI(TAG, "MPU INT recovered after %lu missed intervals",
-                         (unsigned long)missed_isr_count);
-                in_isr_dropout = false;
-            }
-            missed_isr_count = 0;
+            continue;
         }
 
         esp_err_t err = imu_read_data(&measurement);
         if (err == ESP_OK && measurement.is_valid) {
-            if (in_i2c_dropout) {
-                ESP_LOGI(TAG, "IMU I2C recovered after %lu errors",
-                         (unsigned long)consecutive_errors);
-                in_i2c_dropout = false;
-            }
             consecutive_errors = 0;
             xQueueSend(s_ctrl_queue, &measurement, 0);
             xQueueSend(s_imu_queue, &measurement, 0);
         } else {
             consecutive_errors++;
-            if (!in_i2c_dropout || (consecutive_errors % 20 == 0)) {
-                ESP_LOGE(TAG, "imu_read_data failed (#%lu): %s",
-                         (unsigned long)consecutive_errors, esp_err_to_name(err));
-            }
-            in_i2c_dropout = true;
-            if (consecutive_errors == 3 || (consecutive_errors % 20 == 0)) {
-                imu_recover();
+            ESP_LOGE(TAG, "imu_read_data failed (#%lu): %s",
+                     (unsigned long)consecutive_errors, esp_err_to_name(err));
+            if (consecutive_errors >= 3) {
+                if (imu_recover() == ESP_OK) {
+                    controller_reset();
+                }
+                consecutive_errors = 0;
             }
         }
     }
 }
 
+// CONTROLLER/ALGO TASK
+// Intakes from the control queue
 static void control_task(void *pvParameters) {
     imu_measurement_t data;
     const float target_roll_deg = 0.0f;
@@ -100,6 +76,8 @@ static void control_task(void *pvParameters) {
     }
 }
 
+// TELEMETRY TASK
+// 
 static void telemetry_task(void *pvParameters) {
     imu_measurement_t data;
     while (1) {
@@ -149,6 +127,7 @@ esp_trace_open_params_t esp_trace_get_user_params(void)
 void app_main(void) {
     ESP_LOGI(TAG, "Initializing Self-Leveling Platform Framework...");
 
+    // Crete queues of imu_measurement_t
     s_imu_queue = xQueueCreate(10, sizeof(imu_measurement_t));
     s_ctrl_queue = xQueueCreate(4, sizeof(imu_measurement_t));
 
@@ -165,7 +144,7 @@ void app_main(void) {
             .max_angle_deg    = 90.0f,
             .angle_limit_deg  = 60.0f,
             .gain             = 1.2f,
-            .offset_deg       = 9.0f,
+            .offset_deg       = 11.2f,
             .invert           = false,
         },
         [SERVO_AXIS_PITCH] = {
@@ -176,7 +155,7 @@ void app_main(void) {
             .max_angle_deg    = 90.0f,
             .angle_limit_deg  = 60.0f,
             .gain             = 1.2f,
-            .offset_deg       = -6.2f,
+            .offset_deg       = -7.8f,
             .invert           = false,
         },
     };

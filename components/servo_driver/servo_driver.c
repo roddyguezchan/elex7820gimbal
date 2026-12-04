@@ -100,10 +100,12 @@ esp_err_t servo_driver_set_pulse_us(servo_id_t id, float pulse_us) {
 }
 
 esp_err_t servo_driver_set_angle(servo_id_t id, float angle_deg) {
+    // Checks to see if there are servos to address and if they're initialized
     if (id < 0 || id >= SERVO_COUNT || !s_servos[id].initialized) {
         return ESP_ERR_INVALID_ARG;
     }
 
+    //
     const servo_config_t *c = &s_servos[id].cfg;
     if (fabsf(c->max_angle_deg) < 1e-6f) {
         return ESP_ERR_INVALID_STATE;
