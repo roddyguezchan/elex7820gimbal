@@ -1,0 +1,5 @@
+# unity_run_menu() busy-waits on console input, so disable task WDT in the test app
+CONFIG_ESP_TASK_WDT_EN=n
+# Use USB Serial/JTAG (/dev/ttyACM0) as primary bidirectional console so Unity menu accepts input
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
