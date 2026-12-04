@@ -10,6 +10,10 @@
 
 static const char *TAG = "SERVO_DRV";
 
+/**
+ * @brief Stores servo config state
+ * 
+ */
 typedef struct {
     servo_config_t cfg;
     ledc_channel_t channel;
@@ -19,12 +23,27 @@ typedef struct {
 
 static servo_state_t s_servos[SERVO_COUNT] = {0};
 
+/**
+ * @brief Clamp helper function
+ * 
+ * @param val Value to clamp
+ * @param min_val Clamp low value
+ * @param max_val Clamp high value
+ * @return float Clamped value
+ */
 static float clampf(float val, float min_val, float max_val) {
     if (val < min_val) return min_val;
     if (val > max_val) return max_val;
     return val;
 }
 
+/**
+ * @brief Microseconds to duty cycle helper function
+ * 
+ * @param pulse_us Desired pulse width in us
+ * @param pwm_freq_hz Frequency of wave in Hz
+ * @return uint32_t Needed duty cycle
+ */
 static uint32_t pulse_us_to_duty(float pulse_us, int pwm_freq_hz) {
     float period_us = 1000000.0f / (float)pwm_freq_hz;
     float duty_f = (pulse_us / period_us) * (float)SERVO_MAX_DUTY;
@@ -32,6 +51,16 @@ static uint32_t pulse_us_to_duty(float pulse_us, int pwm_freq_hz) {
     return (uint32_t)(duty_f + 0.5f);
 }
 
+/**
+ * @brief Inits servo drivers for a collection of servo config structs
+ * @details To drive the servos, we use the LED PWM controllers (LEDC) built into the
+ * ESP32. Meant for varying the brightness of LEDs, we use it as a quick and stable
+ * square wave generator for controlling the servos.
+ * 
+ * @param pwm_freq_hz Target PWM wave freq
+ * @param configs Servo structs
+ * @return esp_err_t 
+ */
 esp_err_t servo_driver_init(int pwm_freq_hz, const servo_config_t configs[SERVO_COUNT]) {
     if (!configs || pwm_freq_hz <= 0) {
         return ESP_ERR_INVALID_ARG;
@@ -85,6 +114,13 @@ esp_err_t servo_driver_init(int pwm_freq_hz, const servo_config_t configs[SERVO_
     return ESP_OK;
 }
 
+/**
+ * @brief Directly updates the duty cycle of the LEDC channel a servo is on
+ * 
+ * @param id Index of servo in s_servos
+ * @param pulse_us Desired pulse width in us
+ * @return esp_err_t 
+ */
 esp_err_t servo_driver_set_pulse_us(servo_id_t id, float pulse_us) {
     if (id < 0 || id >= SERVO_COUNT || !s_servos[id].initialized) {
         return ESP_ERR_INVALID_ARG;
@@ -99,14 +135,21 @@ esp_err_t servo_driver_set_pulse_us(servo_id_t id, float pulse_us) {
     return ledc_update_duty(SERVO_SPEED_MODE, s_servos[id].channel);
 }
 
+/**
+ * @brief Used to set the output angle for a given servo
+ * 
+ * @param id Index of servo in s_servos
+ * @param angle_deg Target angle
+ * @return esp_err_t 
+ */
 esp_err_t servo_driver_set_angle(servo_id_t id, float angle_deg) {
     // Checks to see if there are servos to address and if they're initialized
     if (id < 0 || id >= SERVO_COUNT || !s_servos[id].initialized) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    //
     const servo_config_t *c = &s_servos[id].cfg;
+    // Div by zero prevention
     if (fabsf(c->max_angle_deg) < 1e-6f) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -118,5 +161,5 @@ esp_err_t servo_driver_set_angle(servo_id_t id, float angle_deg) {
     float half_span_us = ((float)c->max_pulse_us - (float)c->min_pulse_us) * 0.5f;
     float pulse_us = (float)c->neutral_pulse_us + (clamped_deg / c->max_angle_deg) * half_span_us;
 
-    return servo_driver_set_pulse_us(id, pulse_us);
+    return servo_driver_set_pulse_us(id, pulse_us); // This function is what actually sets the duty cycle
 }

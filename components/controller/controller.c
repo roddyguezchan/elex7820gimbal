@@ -5,14 +5,18 @@
 
 static const char *TAG = "CTRL";
 
+/**
+ * @brief Per channel PD control coefficient settings
+ * 
+ */
 static controller_config_t s_cfg = {
     .roll  = { .kp = 1.0f, .kd = 0.00f, .filter_alpha = 0.96f },
     .pitch = { .kp = 1.0f, .kd = 0.00f, .filter_alpha = 0.96f },
 };
 
-static bool s_initialized = false;
-static bool s_state_seeded = false;
-static int64_t s_last_us = 0;
+static bool s_initialized = false; // Controller initialized
+static bool s_state_seeded = false; // Flag to see if controller is 'seeded' (has run with values already)
+static int64_t s_last_us = 0; // Time of last correction
 static float s_roll_est = 0.0f;
 static float s_pitch_est = 0.0f;
 
@@ -33,23 +37,32 @@ void controller_reset(void) {
     s_last_us = 0;
 }
 
+/**
+ * @brief Updates the controller->servos to level
+ * @details This piece of code connects the sensor and the servo, levelling the system!
+ * 
+ * @param imu 
+ * @param target_roll_deg 
+ * @param target_pitch_deg 
+ */
 void controller_update(const imu_measurement_t *imu, float target_roll_deg, float target_pitch_deg) {
+    // Check to see if the controller, imu pointer, and imu reading are all init'ed and valid
     if (!s_initialized || !imu || !imu->is_valid) {
         return;
     }
 
-    int64_t now_us = esp_timer_get_time();
-    if (!s_state_seeded) {
+    int64_t now_us = esp_timer_get_time(); //time since ESP init in us (like micros() on Arduino)
+    if (!s_state_seeded) { // Checks to see if the controller was just initialized
         s_last_us = now_us;
         s_roll_est = imu->roll;
         s_pitch_est = imu->pitch;
-        s_state_seeded = true;
+        s_state_seeded = true; // Sets this flag to tell the system that it has run already
         servo_driver_set_angle(SERVO_AXIS_ROLL, 0.0f);
         servo_driver_set_angle(SERVO_AXIS_PITCH, 0.0f);
         return;
     }
 
-    float dt = (float)(now_us - s_last_us) / 1000000.0f;
+    float dt = (float)(now_us - s_last_us) / 1000000.0f; //dt between now and the last correction
     s_last_us = now_us;
     if (dt <= 0.0f || dt > 0.1f) {
         dt = 0.01f;

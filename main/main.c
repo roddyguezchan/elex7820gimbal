@@ -13,7 +13,7 @@
 #define MPU_INT_GPIO      GPIO_NUM_1
 #define SERVO_ROLL_GPIO   GPIO_NUM_40
 #define SERVO_PITCH_GPIO  GPIO_NUM_41
-#define SERVO_PWM_FREQ_HZ 50
+#define SERVO_PWM_FREQ_HZ 200
 
 static const char *TAG = "MAIN";
 
@@ -21,7 +21,11 @@ static QueueHandle_t s_imu_queue = NULL;
 static QueueHandle_t s_ctrl_queue = NULL;
 static TaskHandle_t s_sensor_task_handle = NULL;
 
-
+/**
+ * @brief Handles the MPU's data ready interrupt
+ * 
+ * @param arg 
+ */
 static void IRAM_ATTR mpu_isr_handler(void* arg) {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     vTaskNotifyGiveFromISR((TaskHandle_t)arg, &xHigherPriorityTaskWoken);
@@ -29,6 +33,7 @@ static void IRAM_ATTR mpu_isr_handler(void* arg) {
         portYIELD_FROM_ISR();
     }
 }
+
 
 static void sensor_task(void *pvParameters) {
     imu_measurement_t measurement;
@@ -63,9 +68,11 @@ static void sensor_task(void *pvParameters) {
 }
 
 // CONTROLLER/ALGO TASK
-// Intakes from the control queue
+// Intakes from the control queue and updates the controller
 static void control_task(void *pvParameters) {
     imu_measurement_t data;
+
+    // These are what the system targets (level!)
     const float target_roll_deg = 0.0f;
     const float target_pitch_deg = 0.0f;
 
@@ -77,7 +84,7 @@ static void control_task(void *pvParameters) {
 }
 
 // TELEMETRY TASK
-// 
+// In charge of relaying the sensor data out to the 
 static void telemetry_task(void *pvParameters) {
     imu_measurement_t data;
     while (1) {
