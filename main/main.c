@@ -151,7 +151,7 @@ void app_main(void) {
             .max_angle_deg    = 90.0f,
             .angle_limit_deg  = 60.0f,
             .gain             = 1.2f,
-            .offset_deg       = 11.2f,
+            .offset_deg       = 9.0f,
             .invert           = false,
         },
         [SERVO_AXIS_PITCH] = {
@@ -162,7 +162,7 @@ void app_main(void) {
             .max_angle_deg    = 90.0f,
             .angle_limit_deg  = 60.0f,
             .gain             = 1.2f,
-            .offset_deg       = -7.8f,
+            .offset_deg       = -8.0f,
             .invert           = false,
         },
     };
