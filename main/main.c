@@ -141,7 +141,7 @@ void app_main(void) {
     // Initialize IMU
     ESP_ERROR_CHECK(imu_init());
 
-    // Initialize Emax ES9051 servos for Roll (GPIO 47) and Pitch (GPIO 48)
+    // Initialize Emax ES9051 servos for Roll (GPIO 40) and Pitch (GPIO 41)
     servo_config_t servos[SERVO_COUNT] = {
         [SERVO_AXIS_ROLL] = {
             .gpio_num         = SERVO_ROLL_GPIO,
